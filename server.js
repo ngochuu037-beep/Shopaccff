@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS admins(id BIGINT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT);`;
 
 let CFG={},ADM=new Set();
+const HOOKLOG=[];const hlog=n=>{HOOKLOG.unshift(new Date().toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'})+' · '+n);HOOKLOG.length=Math.min(HOOKLOG.length,10)};
 const loadCfg=async()=>{CFG=Object.fromEntries((await q('SELECT k,v FROM meta')).rows.map(r=>[r.k,r.v]))};
 const setCfg=async(k,v)=>{if(v==null||v==='')await q('DELETE FROM meta WHERE k=$1',[k]);else await q('INSERT INTO meta VALUES($1,$2) ON CONFLICT(k) DO UPDATE SET v=$2',[k,v]);await loadCfg()};
 const loadAdm=async()=>{ADM=new Set((await q('SELECT id FROM admins')).rows.map(r=>String(r.id)))};
@@ -28,7 +29,7 @@ const isOwner=id=>String(id)===String(E.ADMIN_ID),isAdmin=id=>isOwner(id)||ADM.h
 const notify=(t,x={})=>Promise.all([E.ADMIN_ID,...ADM].filter(Boolean).map(id=>tgs('sendMessage',{chat_id:id,text:t,...x}).catch(()=>{})));
 const bank=()=>({id:CFG.bank_id||E.BANK_ID||'',acc:CFG.bank_acc||E.BANK_ACC||'',name:CFG.bank_name||E.BANK_NAME||''});
 
-const app=express();app.use(express.json({limit:'200kb'}));app.use(express.static(path.join(__dirname,'public')));
+const app=express();app.use(express.json({limit:'200kb'}));app.use(express.urlencoded({extended:true,limit:'200kb'}));app.use(express.static(path.join(__dirname,'public')));
 const bad=(m,s=400)=>{throw Object.assign(new Error(m),{s})};
 const wrap=f=>(req,res)=>f(req,res).catch(e=>{if(!e.s)console.error(e);res.status(e.s||500).json({error:e.s?e.message:'Lỗi máy chủ'})});
 const auth=async req=>{const t=(req.headers.authorization||'').slice(7);const u=t&&await one('SELECT u.id,u.username,u.balance,u.total FROM sessions s JOIN users u ON u.id=s.uid WHERE s.token=$1 AND s.exp>$2',[t,now()]);if(!u)bad('Bạn cần đăng nhập',401);return u};
@@ -86,16 +87,22 @@ app.get('/api/f/:name',wrap(async(req,res)=>{
   res.set({'Content-Type':f.mime,'Accept-Ranges':'bytes','Cache-Control':'public,max-age=86400'});
   if(m){const s=m[1]?+m[1]:0,e=m[2]?Math.min(+m[2],n-1):n-1;res.status(206).set('Content-Range',`bytes ${s}-${e}/${n}`).send(b.subarray(s,e+1))}else res.send(b);
 }));
+app.get('/api/bank-hook',(_,res)=>res.send('bank-hook OK · API key '+(CFG.bank_key||E.BANK_KEY?'đã cài':'chưa cài')));
 app.post('/api/bank-hook',wrap(async(req,res)=>{
-  const key=CFG.bank_key||E.BANK_KEY,given=(req.headers.authorization||'').replace(/^Apikey\s+/i,'')||req.headers['secure-token']||'';
-  if(!key||given!==key)bad('Unauthorized',401);
+  const key=CFG.bank_key||E.BANK_KEY,given=(req.headers.authorization||'').replace(/^(Apikey|Bearer)\s+/i,'').trim()||String(req.headers['secure-token']||'');
+  if(!key){hlog('❌ 401 · server chưa cài API key (gõ /apikey trong bot)');bad('Unauthorized',401)}
+  if(given!==key){hlog(`❌ 401 · sai key (SePay gửi key dài ${given.length} ký tự, key trong bot dài ${key.length})`);bad('Unauthorized',401)}
   const b=req.body||{},tx=Array.isArray(b.data)?b.data:b.data?[b.data]:[b];let done=0;
   for(const t of tx){
-    const amt=+(t.transferAmount??t.amount??0),mm=/NAP(\d+)/i.exec(String(t.content||t.description||''));
-    if((t.transferType&&t.transferType!=='in')||amt<=0||!mm)continue;
-    const d=await one(`SELECT id,amount FROM deposits WHERE id=$1 AND status='pending'`,[+mm[1]]);
-    if(!d||amt<d.amount)continue;
-    const r=await settle(d.id,true);done++;notify(`🏦 Tự động duyệt NAP${d.id} (nhận ${amt}đ): ${r}`);
+    const amt=+(t.transferAmount??t.amount??0),txt=[t.code,t.content,t.description].filter(Boolean).join(' '),mm=/NAP[\s_-]*(\d+)/i.exec(txt);
+    if(t.transferType&&t.transferType!=='in'){hlog('ℹ️ bỏ qua giao dịch tiền ra');continue}
+    if(amt<=0){hlog('⚠️ số tiền = 0');continue}
+    if(!mm){hlog(`⚠️ nhận ${amt}đ nhưng nội dung không có mã NAP: "${txt.slice(0,60)}"`);notify(`⚠️ Nhận ${amt}đ nhưng nội dung chuyển khoản không có mã NAP: "${txt.slice(0,80)}". Nếu đúng khách thì cộng tay bằng /cong user|số tiền.`);continue}
+    const d=await one('SELECT id,amount,status FROM deposits WHERE id=$1',[+mm[1]]);
+    if(!d){hlog(`⚠️ nhận ${amt}đ, mã NAP${mm[1]} không tồn tại`);notify(`⚠️ Nhận ${amt}đ với mã NAP${mm[1]} nhưng không có lệnh nạp này.`);continue}
+    if(d.status!=='pending'){hlog(`ℹ️ NAP${d.id} đã xử lý trước đó`);continue}
+    if(amt<d.amount){hlog(`⚠️ NAP${d.id}: nhận ${amt}đ ít hơn lệnh ${d.amount}đ`);notify(`⚠️ NAP${d.id}: khách chuyển ${amt}đ, ít hơn lệnh ${d.amount}đ. Bạn duyệt tay trong /cho nếu đồng ý.`);continue}
+    const r=await settle(d.id,true);done++;hlog(`✅ NAP${d.id} +${d.amount}đ`);notify(`🏦 Tự động duyệt NAP${d.id} (nhận ${amt}đ): ${r}`);
   }
   res.json({success:true,done});
 }));
@@ -145,6 +152,7 @@ const HELP=`<b>QUẢN LÝ SHOP</b>
 /qr — gửi ảnh QR kèm chú thích <code>/qr</code> · /qr xoa
 /apikey key — API ngân hàng (SePay/Casso) để tự động duyệt nạp
 /cho — lệnh nạp chờ · /cong user|số tiền · /tk — thống kê
+/hook — xem SePay đã gọi về server chưa (kiểm tra tự động nạp)
 
 <b>Admin</b>
 /themadmin id · /xoaadmin id · /dsadmin (chỉ chủ shop)
@@ -231,6 +239,7 @@ async function cmd(m){
     case '/themadmin':{if(!owner)return say2('Chỉ chủ shop (ADMIN_ID) mới thêm được admin');const id=a.replace(/\D/g,'');if(!id)return say2('Dùng: /themadmin id_telegram (lấy ID từ @userinfobot)');await q('INSERT INTO admins VALUES($1) ON CONFLICT DO NOTHING',[id]);await loadAdm();out=`✅ Đã thêm admin ${id}. Người này cần mở bot và bấm Start.`;break}
     case '/xoaadmin':{if(!owner)return say2('Chỉ chủ shop mới xoá được admin');await q('DELETE FROM admins WHERE id=$1',[a.replace(/\D/g,'')||0]);await loadAdm();out='✅ Đã xoá admin';break}
     case '/dsadmin':out=`👑 Chủ shop: ${E.ADMIN_ID}\n`+([...ADM].map(i=>'• '+i).join('\n')||'Chưa có admin phụ');break;
+    case '/hook':out=HOOKLOG.join('\n')||'Chưa có cuộc gọi nào từ SePay tới server (tính từ lần khởi động gần nhất).';break;
     case '/cauhinh':out=await cfgText();break;
     case '/cho':return listCho(chat);
     case '/cong':{const r=await one('UPDATE users SET balance=balance+$2,total=total+$2 WHERE lower(username)=lower($1) RETURNING balance',[n[0],+n[1]||0]);out=r?`✅ Số dư mới: ${r.balance}đ`:'❌ Không có user này';break}
