@@ -186,6 +186,13 @@ async function panel(chat,mid,k){
   const r=await homeData();return show(chat,mid,r.text,r.kb);
 }
 
+async function audioOk(u){
+  if(/(youtube\.com|youtu\.be|spotify\.com|zingmp3\.vn|tiktok\.com|soundcloud\.com|nhaccuatui\.com|drive\.google\.com|facebook\.com)/i.test(u))return 'Link này là trang web (YouTube, Spotify, Zing, TikTok, Drive...) nên không phát được. Hãy gửi file mp3 trực tiếp vào bot kèm chú thích /themnhac tên bài.';
+  try{const r=await fetch(u,{headers:{Range:'bytes=0-1'},redirect:'follow',signal:AbortSignal.timeout(8000)}),t=(r.headers.get('content-type')||'').toLowerCase();
+    if(!r.ok&&r.status!==206)return 'Không mở được link này (mã '+r.status+'). Hãy gửi file mp3 trực tiếp vào bot.';
+    if(/^text\//.test(t))return 'Link này là trang web, không phải file nhạc trực tiếp. Hãy gửi file mp3 vào bot kèm chú thích /themnhac tên bài.';
+    return true}catch{return 'Không mở được link này. Hãy gửi file mp3 trực tiếp vào bot kèm chú thích /themnhac tên bài.'}
+}
 async function cmd(m){
   const chat=m.chat.id,say2=(t,x)=>say(chat,t,x),raw=(m.text||m.caption||'').trim(),w=raw.split(/\s/)[0],c=w.replace(/@.*/,'').toLowerCase(),a=raw.slice(w.length).trim(),n=a.split('|').map(s=>s.trim()),at=att(m),owner=isOwner(m.from.id),url=s=>/^https?:\/\//.test(s||'');let out='';
   switch(c){
@@ -214,6 +221,7 @@ async function cmd(m){
       if(at){const title=a||(m.audio&&(m.audio.title||m.audio.file_name))||'Bài hát';r=await one('INSERT INTO songs(title,url) VALUES($1,$2) RETURNING id',[title,'']);
         try{const v=await saveFile('m'+r.id,at);await q('UPDATE songs SET url=$2 WHERE id=$1',[r.id,`/api/f/m${r.id}?v=${v}`])}catch(e){await q('DELETE FROM songs WHERE id=$1',[r.id]);throw e}out=`✅ Đã thêm bài #${r.id}: ${title}`;break}
       if(!url(n[0]))return say2('Dùng: /themnhac link|tên bài, hoặc gửi file nhạc kèm chú thích /themnhac tên bài');
+      {const ok=await audioOk(n[0]);if(ok!==true)return say2('❌ '+ok)}
       r=await one('INSERT INTO songs(title,url) VALUES($1,$2) RETURNING id',[n[1]||'Bài hát',n[0]]);out=`✅ Đã thêm bài #${r.id}`;break}
     case '/dsnhac':{const r=await q('SELECT id,title FROM songs ORDER BY id');out=r.rows.map(s=>`#${s.id} ${s.title}`).join('\n')||'Chưa có bài nào (web dùng music.mp3 mặc định)';break}
     case '/xoanhac':{if(a==='all'){await q('DELETE FROM songs');await q(`DELETE FROM files WHERE name ~ '^m[0-9]+$'`);out='✅ Đã xoá toàn bộ nhạc';break}await q('DELETE FROM songs WHERE id=$1',[+a]);await q('DELETE FROM files WHERE name=$1',['m'+(+a)]);out='✅ Đã xoá bài nhạc';break}
