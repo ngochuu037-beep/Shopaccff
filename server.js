@@ -28,6 +28,7 @@ const loadAdm=async()=>{ADM=new Set((await q('SELECT id FROM admins')).rows.map(
 const isOwner=id=>String(id)===String(E.ADMIN_ID),isAdmin=id=>isOwner(id)||ADM.has(String(id));
 const notify=(t,x={})=>Promise.all([E.ADMIN_ID,...ADM].filter(Boolean).map(id=>tgs('sendMessage',{chat_id:id,text:t,...x}).catch(()=>{})));
 const bank=()=>({id:CFG.bank_id||E.BANK_ID||'',acc:CFG.bank_acc||E.BANK_ACC||'',name:CFG.bank_name||E.BANK_NAME||''});
+const mode=()=>CFG.deposit_mode||(CFG.bank_key||E.BANK_KEY?'auto':'manual');
 
 const app=express();app.use(express.json({limit:'200kb'}));app.use(express.urlencoded({extended:true,limit:'200kb'}));app.use(express.static(path.join(__dirname,'public')));
 const bad=(m,s=400)=>{throw Object.assign(new Error(m),{s})};
@@ -41,7 +42,7 @@ app.get('/api/state',wrap(async(_,res)=>{
     q(`SELECT left(username,3)||'***' name,total FROM users WHERE total>0 ORDER BY total DESC LIMIT 10`),
     one('SELECT (SELECT COUNT(*)::int FROM orders) sold,(SELECT COUNT(*)::int FROM users) users'),
     q('SELECT title,url FROM songs ORDER BY id')]);
-  res.json({products:p.rows,top:t.rows,stats:s,cfg:{name:CFG.name||'shoptrungluon',support:CFG.support||'',video:CFG.video||'',dl:{url:CFG.dl_url||'',label:CFG.dl_label||''},music:m.rows}});
+  res.json({products:p.rows,top:t.rows,stats:s,cfg:{mode:mode(),name:CFG.name||'shoptrungluon',support:CFG.support||'',video:CFG.video||'',dl:{url:CFG.dl_url||'',label:CFG.dl_label||''},music:m.rows}});
 }));
 app.post('/api/register',wrap(async(req,res)=>{
   const n=String(req.body.username||''),pw=String(req.body.password||'');
@@ -77,9 +78,9 @@ app.post('/api/deposit',wrap(async(req,res)=>{
   const u=await auth(req),a=+req.body.amount;
   if(!Number.isInteger(a)||a<10000||a>50000000)bad('Số tiền từ 10.000đ đến 50.000.000đ');
   const d=await one('INSERT INTO deposits(uid,amount,at) VALUES($1,$2,$3) RETURNING id',[u.id,a,now()]),code='NAP'+d.id,b=bank();
-  notify(`🧾 ${code}\nUser: ${u.username}\nSố tiền: ${a}đ`,{reply_markup:{inline_keyboard:[[B('✅ Duyệt','ok:'+d.id,'success'),B('❌ Từ chối','no:'+d.id,'danger')]]}});
+  if(mode()==='manual')notify(`🧾 ${code}\nUser: ${u.username}\nSố tiền: ${a}đ`,{reply_markup:{inline_keyboard:[[B('✅ Duyệt','ok:'+d.id,'success'),B('❌ Từ chối','no:'+d.id,'danger')]]}});
   const qr=CFG.qr?`/api/f/qr?v=${CFG.qr}`:b.id&&b.acc?`https://img.vietqr.io/image/${b.id}-${b.acc}-compact2.png?amount=${a}&addInfo=${code}&accountName=${encodeURIComponent(b.name)}`:null;
-  res.json({code,qr,bank:`${b.id} ${b.acc} ${b.name}`.trim()||'Chưa cài thông tin ngân hàng'});
+  res.json({code,qr,bank:`${b.id} ${b.acc} ${b.name}`.trim(),mode:mode()});
 }));
 app.get('/api/f/:name',wrap(async(req,res)=>{
   const f=await one('SELECT mime,data FROM files WHERE name=$1',[req.params.name]);if(!f)return res.status(404).end();
@@ -93,6 +94,7 @@ app.post('/api/bank-hook',wrap(async(req,res)=>{
   if(!key){hlog('❌ 401 · server chưa cài API key (gõ /apikey trong bot)');bad('Unauthorized',401)}
   if(given!==key){hlog(`❌ 401 · sai key (SePay gửi key dài ${given.length} ký tự, key trong bot dài ${key.length})`);bad('Unauthorized',401)}
   const b=req.body||{},tx=Array.isArray(b.data)?b.data:b.data?[b.data]:[b];let done=0;
+  if(mode()!=='auto'){for(const t of tx){const amt=+(t.transferAmount??t.amount??0);if(amt>0&&(!t.transferType||t.transferType==='in')){const txt=[t.content,t.description].filter(Boolean).join(' ');hlog(`ℹ️ duyệt chay: nhận ${amt}đ "${txt.slice(0,40)}"`);notify(`🏦 Nhận ${amt}đ · nội dung: ${txt.slice(0,80)}\nĐang ở chế độ duyệt chay, vào /cho để duyệt.`)}}return res.json({success:true,done:0})}
   for(const t of tx){
     const amt=+(t.transferAmount??t.amount??0),txt=[t.code,t.content,t.description].filter(Boolean).join(' '),mm=/NAP[\s_-]*(\d+)/i.exec(txt);
     if(t.transferType&&t.transferType!=='in'){hlog('ℹ️ bỏ qua giao dịch tiền ra');continue}
@@ -122,7 +124,7 @@ const show=(chat,mid,text,kb)=>{const b={chat_id:chat,text:String(text).slice(0,
 async function homeData(){
   const r=await one(`SELECT (SELECT COUNT(*)::int FROM users) u,(SELECT COUNT(*)::int FROM orders) n,(SELECT COALESCE(SUM(price),0)::int FROM orders) o,(SELECT COALESCE(SUM(amount),0)::int FROM deposits WHERE status='ok') d,(SELECT COUNT(*)::int FROM deposits WHERE status='pending') c,(SELECT COUNT(*)::int FROM products) p`);
   const text=`<b>🛍 BOT QUẢN LÝ SHOP 24/7</b>\n<blockquote>╭─────────────────╮\n│ 🏷 <b>Shop:</b> ${h(CFG.name||'shoptrungluon')}\n│ 👑 <b>Admin:</b> <code>${1+ADM.size}</code> người\n├─────────────────\n│ 👥 <b>Thành viên:</b> <code>${nf(r.u)}</code>\n│ 📦 <b>Sản phẩm:</b> <code>${r.p}</code>\n│ 🛒 <b>Đơn đã bán:</b> <code>${nf(r.n)}</code>\n│ 💵 <b>Doanh thu:</b> <code>${nf(r.o)}đ</code>\n│ 💰 <b>Tổng nạp:</b> <code>${nf(r.d)}đ</code>\n╰─────────────────╯</blockquote>`;
-  const kb=[[B('📦 Sản phẩm','m:sp','success'),B(`💰 Nạp chờ (${r.c})`,'m:cho',r.c?'danger':'success')],[B('📊 Thống kê','m:tk','success'),B('🎵 Nhạc','m:nhac','success')],[B('⚙️ Cấu hình','m:cfg','success'),B('👥 Admin','m:adm','success')],[B('❓ Danh sách lệnh','m:help','primary'),B('🔄 Làm mới','m:home','primary')]];
+  const kb=[[B('📦 Sản phẩm','m:sp','success'),B(`💰 Nạp chờ (${r.c})`,'m:cho',r.c?'danger':'success')],[B('📊 Thống kê','m:tk','success'),B('🎵 Nhạc','m:nhac','success')],[B('⚙️ Cấu hình','m:cfg','success'),B('👥 Admin','m:adm','success')],[B('🏦 Chế độ nạp: '+(mode()==='auto'?'Tự động':'Duyệt chay'),'m:mode','primary')],[B('❓ Danh sách lệnh','m:help','primary'),B('🔄 Làm mới','m:home','primary')]];
   if(E.RAILWAY_PUBLIC_DOMAIN)kb.push([{text:'🌐 Mở website',url:'https://'+E.RAILWAY_PUBLIC_DOMAIN,style:'primary'}]);
   return {text,kb};
 }
@@ -148,6 +150,7 @@ const HELP=`<b>QUẢN LÝ SHOP</b>
 /dsnhac · /xoanhac id|all (đổi nhạc = xoá bài cũ rồi thêm bài mới)
 
 <b>Tiền</b>
+/chedo auto|tay — chế độ nạp: ngân hàng tự động hoặc duyệt chay
 /bank mãNH|stk|tên chủ TK — thông tin ngân hàng
 /qr — gửi ảnh QR kèm chú thích <code>/qr</code> · /qr xoa
 /apikey key — API ngân hàng (SePay/Casso) để tự động duyệt nạp
@@ -168,7 +171,7 @@ async function saveFile(name,a){
 async function listSp(){const r=await q(`SELECT p.id,p.name,p.price,p.active,p.img IS NOT NULL hi,(SELECT COUNT(*)::int FROM items i WHERE i.pid=p.id AND NOT i.sold) s FROM products p ORDER BY p.id`);return r.rows.map(p=>`#${p.id} ${p.name} · ${p.price}đ · SL ${p.s}${p.hi?' · có ảnh':''}${p.active?'':' · (ẩn)'}`).join('\n')||'Chưa có sản phẩm. Dùng /addsp tên|giá|mô tả'}
 async function listCho(chat){const r=await q(`SELECT d.id,d.amount,u.username FROM deposits d JOIN users u ON u.id=d.uid WHERE d.status='pending' ORDER BY d.id LIMIT 10`);if(!r.rows.length)return say(chat,'Không có lệnh nạp nào đang chờ');for(const d of r.rows)await say(chat,`🧾 NAP${d.id}\nUser: ${d.username}\nSố tiền: ${d.amount}đ`,{reply_markup:{inline_keyboard:[[B('✅ Duyệt','ok:'+d.id,'success'),B('❌ Từ chối','no:'+d.id,'danger')]]}})}
 async function stats(){const r=await one(`SELECT (SELECT COUNT(*)::int FROM users) u,(SELECT COUNT(*)::int FROM orders) n,(SELECT COALESCE(SUM(price),0)::int FROM orders) o,(SELECT COALESCE(SUM(amount),0)::int FROM deposits WHERE status='ok') d,(SELECT COUNT(*)::int FROM deposits WHERE status='pending') c`);return `👥 ${r.u} thành viên\n🛒 ${r.n} đơn · doanh thu ${r.o}đ\n💰 Tổng nạp ${r.d}đ\n⏳ ${r.c} lệnh nạp đang chờ`}
-async function cfgText(){const b=bank(),n=(await one('SELECT COUNT(*)::int c FROM songs')).c;return `🏷 Tên shop: ${CFG.name||'shoptrungluon'}\n💬 Hỗ trợ: ${CFG.support||'chưa có'}\n⬇️ Link tải: ${CFG.dl_url||'chưa có'}\n🎬 Video hướng dẫn: ${CFG.video||'chưa có'}\n🏦 Ngân hàng: ${b.id||'?'} ${b.acc||'?'} ${b.name}\n🔑 API ngân hàng: ${CFG.bank_key||E.BANK_KEY?'đã cài':'chưa cài'}\n🧾 QR riêng: ${CFG.qr?'có':'không (dùng VietQR tự tạo)'}\n🎵 Nhạc: ${n} bài\n👥 Admin phụ: ${ADM.size}`}
+async function cfgText(){const b=bank(),n=(await one('SELECT COUNT(*)::int c FROM songs')).c;return `💳 Chế độ nạp: ${mode()==='auto'?'ngân hàng tự động':'duyệt chay'}\n🏷 Tên shop: ${CFG.name||'shoptrungluon'}\n💬 Hỗ trợ: ${CFG.support||'chưa có'}\n⬇️ Link tải: ${CFG.dl_url||'chưa có'}\n🎬 Video hướng dẫn: ${CFG.video||'chưa có'}\n🏦 Ngân hàng: ${b.id||'?'} ${b.acc||'?'} ${b.name}\n🔑 API ngân hàng: ${CFG.bank_key||E.BANK_KEY?'đã cài':'chưa cài'}\n🧾 QR riêng: ${CFG.qr?'có':'không (dùng VietQR tự tạo)'}\n🎵 Nhạc: ${n} bài\n👥 Admin phụ: ${ADM.size}`}
 async function panel(chat,mid,k){
   const [t,id]=k.split(':'),home=[B('⬅️ Về menu','m:home','primary')];
   if(t==='sp'){
@@ -190,6 +193,8 @@ async function panel(chat,mid,k){
   if(t==='nhac'){const r=await q('SELECT id,title FROM songs ORDER BY id LIMIT 40');return show(chat,mid,`<b>🎵 NHẠC NỀN</b>\n<blockquote>${r.rows.length?'Bấm 🗑 để xoá bài. Web phát lần lượt các bài trong danh sách.':'Chưa có bài nào, web dùng music.mp3 mặc định.'}\n➕ Thêm: <code>/themnhac link|tên</code> hoặc gửi file nhạc kèm chú thích <code>/themnhac tên</code></blockquote>`,[...r.rows.map(s=>[B(`🗑 #${s.id} ${s.title}`.slice(0,60),'sd:'+s.id,'danger')]),home])}
   if(t==='cfg')return show(chat,mid,`<b>⚙️ CẤU HÌNH</b>\n<blockquote>${h(await cfgText())}</blockquote>\n<code>/tenshop</code> <code>/hotro</code> <code>/linktai</code> <code>/video</code> <code>/bank</code> <code>/qr</code> <code>/apikey</code>`,[home]);
   if(t==='adm')return show(chat,mid,`<b>👥 ADMIN</b>\n<blockquote>👑 Chủ shop: <code>${h(E.ADMIN_ID)}</code>\n${[...ADM].map(i=>'• <code>'+i+'</code>').join('\n')||'Chưa có admin phụ'}</blockquote>\n<code>/themadmin id</code> · <code>/xoaadmin id</code>`,[home]);
+  if(t==='mode'){const m=mode(),warn=m==='auto'&&!((CFG.bank_key||E.BANK_KEY)&&bank().acc)?'\n⚠️ Chưa cài đủ /bank và /apikey nên chế độ tự động chưa hoạt động.':'';
+    return show(chat,mid,`<b>🏦 CHẾ ĐỘ NẠP TIỀN</b>\n<blockquote>Đang dùng: <b>${m==='auto'?'Ngân hàng + cộng tiền tự động':'Duyệt chay (admin duyệt tay)'}</b>${warn}\n\n🏦 Tự động: khách chuyển khoản, SePay báo về, tiền tự vào số dư.\n✋ Duyệt chay: khách gửi yêu cầu, bot nhắn bạn kèm nút Duyệt hoặc Từ chối.</blockquote>`,[[B((m==='auto'?'✅ ':'')+'🏦 Tự động','dm:auto','success'),B((m==='manual'?'✅ ':'')+'✋ Duyệt chay','dm:manual','success')],home])}
   if(t==='help')return show(chat,mid,HELP,[home]);
   const r=await homeData();return show(chat,mid,r.text,r.kb);
 }
@@ -240,6 +245,10 @@ async function cmd(m){
     case '/xoaadmin':{if(!owner)return say2('Chỉ chủ shop mới xoá được admin');await q('DELETE FROM admins WHERE id=$1',[a.replace(/\D/g,'')||0]);await loadAdm();out='✅ Đã xoá admin';break}
     case '/dsadmin':out=`👑 Chủ shop: ${E.ADMIN_ID}\n`+([...ADM].map(i=>'• '+i).join('\n')||'Chưa có admin phụ');break;
     case '/hook':out=HOOKLOG.join('\n')||'Chưa có cuộc gọi nào từ SePay tới server (tính từ lần khởi động gần nhất).';break;
+    case '/chedo':{const v=a.toLowerCase().trim();
+      if(/^(auto|tudong|tự động)$/.test(v)){await setCfg('deposit_mode','auto');out='✅ Đã chuyển sang nạp ngân hàng tự động'+(!((CFG.bank_key||E.BANK_KEY)&&bank().acc)?'\n⚠️ Chưa cài đủ /bank và /apikey nên chưa tự cộng được.':'');break}
+      if(/^(tay|manual|chay|duyetchay|duyệt chay)$/.test(v)){await setCfg('deposit_mode','manual');out='✅ Đã chuyển sang duyệt chay (admin duyệt tay)';break}
+      return panel(chat,null,'mode')}
     case '/cauhinh':out=await cfgText();break;
     case '/cho':return listCho(chat);
     case '/cong':{const r=await one('UPDATE users SET balance=balance+$2,total=total+$2 WHERE lower(username)=lower($1) RETURNING balance',[n[0],+n[1]||0]);out=r?`✅ Số dư mới: ${r.balance}đ`:'❌ Không có user này';break}
@@ -254,12 +263,13 @@ async function handle(u){
     if(!isAdmin(cq.from.id))return;
     const [a,x]=cq.data.split(':'),chat=cq.message.chat.id,mid=cq.message.message_id;let note='';
     if(a==='ok'||a==='no'){const r=await settle(+x,a==='ok');await tg('answerCallbackQuery',{callback_query_id:cq.id,text:r});return tg('editMessageText',{chat_id:chat,message_id:mid,text:`NAP${x}: ${r}`})}
+    if(a==='dm'){await setCfg('deposit_mode',x==='auto'?'auto':'manual');note=x==='auto'?'Đã chuyển sang nạp tự động':'Đã chuyển sang duyệt chay'}
     if(a==='ko'||a==='kn')note=await settle(+x,a==='ko');
     if(a==='pt')await q('UPDATE products SET active=NOT active WHERE id=$1',[+x]);
     if(a==='py'){await q('DELETE FROM items WHERE pid=$1 AND NOT sold',[+x]);await q('DELETE FROM files WHERE name=$1',['p'+(+x)]);await q('DELETE FROM products WHERE id=$1',[+x]);note='Đã xoá sản phẩm'}
     if(a==='sd'){await q('DELETE FROM songs WHERE id=$1',[+x]);await q('DELETE FROM files WHERE name=$1',['m'+(+x)]);note='Đã xoá bài nhạc'}
     await tg('answerCallbackQuery',{callback_query_id:cq.id,...(note?{text:note}:{})});
-    const to={m:x,ko:'cho',kn:'cho',pt:'p:'+x,p:'p:'+x,pd:'pd:'+x,py:'sp',sd:'nhac'}[a];
+    const to={dm:'mode',m:x,ko:'cho',kn:'cho',pt:'p:'+x,p:'p:'+x,pd:'pd:'+x,py:'sp',sd:'nhac'}[a];
     if(to)return panel(chat,mid,to);
     return;
   }
