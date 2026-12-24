@@ -156,6 +156,7 @@ const HELP=`<b>QUẢN LÝ SHOP</b>
 /apikey key — API ngân hàng (SePay/Casso) để tự động duyệt nạp
 /cho — lệnh nạp chờ · /cong user|số tiền · /tk — thống kê
 /hook — xem SePay đã gọi về server chưa (kiểm tra tự động nạp)
+/thu số_lệnh — giả lập SePay để thử tự cộng tiền cho 1 lệnh nạp đang chờ
 
 <b>Admin</b>
 /themadmin id · /xoaadmin id · /dsadmin (chỉ chủ shop)
@@ -244,6 +245,11 @@ async function cmd(m){
     case '/themadmin':{if(!owner)return say2('Chỉ chủ shop (ADMIN_ID) mới thêm được admin');const id=a.replace(/\D/g,'');if(!id)return say2('Dùng: /themadmin id_telegram (lấy ID từ @userinfobot)');await q('INSERT INTO admins VALUES($1) ON CONFLICT DO NOTHING',[id]);await loadAdm();out=`✅ Đã thêm admin ${id}. Người này cần mở bot và bấm Start.`;break}
     case '/xoaadmin':{if(!owner)return say2('Chỉ chủ shop mới xoá được admin');await q('DELETE FROM admins WHERE id=$1',[a.replace(/\D/g,'')||0]);await loadAdm();out='✅ Đã xoá admin';break}
     case '/dsadmin':out=`👑 Chủ shop: ${E.ADMIN_ID}\n`+([...ADM].map(i=>'• '+i).join('\n')||'Chưa có admin phụ');break;
+    case '/thu':{const d=await one(`SELECT id,amount FROM deposits WHERE id=$1 AND status='pending'`,[+a.replace(/\D/g,'')||0]),key=CFG.bank_key||E.BANK_KEY;
+      if(!d)return say2('Dùng: /thu số_lệnh (ví dụ /thu 7). Lệnh nạp phải đang chờ. Lệnh này giả lập SePay gọi về server để thử tự động cộng.');
+      if(!key)return say2('Chưa cài /apikey nên chưa thử được.');
+      const r=await fetch(`http://127.0.0.1:${E.PORT||3000}/api/bank-hook`,{method:'POST',headers:{'content-type':'application/json',authorization:'Apikey '+key},body:JSON.stringify({transferType:'in',transferAmount:d.amount,content:'NAP'+d.id+' thu'})});
+      out=`Giả lập SePay gọi về server: mã ${r.status}\nChế độ nạp hiện tại: ${mode()==='auto'?'tự động':'duyệt chay'}\n`+HOOKLOG.slice(0,2).join('\n');break}
     case '/hook':out=HOOKLOG.join('\n')||'Chưa có cuộc gọi nào từ SePay tới server (tính từ lần khởi động gần nhất).';break;
     case '/chedo':{const v=a.toLowerCase().trim();
       if(/^(auto|tudong|tự động)$/.test(v)){await setCfg('deposit_mode','auto');out='✅ Đã chuyển sang nạp ngân hàng tự động'+(!((CFG.bank_key||E.BANK_KEY)&&bank().acc)?'\n⚠️ Chưa cài đủ /bank và /apikey nên chưa tự cộng được.':'');break}
