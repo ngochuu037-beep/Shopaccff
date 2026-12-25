@@ -149,7 +149,7 @@ body.light .sw svg:first-of-type{color:var(--mut)}body.light .sw svg:last-of-typ
 <div class="cta" id="cta"></div><div class="st" id="st"></div></div>
 <div class="grid" id="pl"></div></section>
 <section id="rank" hidden><h2>Bảng vàng nạp tiền</h2><div id="tl"></div></section>
-<section id="nap" hidden><h2>Nạp tiền</h2><div class="two"><div class="card"><p class="ds" id="nm" style="min-height:0;margin:0 0 12px"></p><input id="am" type="number" placeholder="Số tiền muốn nạp (từ 10.000đ)"><div class="chips" id="ch"></div><button class="btn" id="dp" style="width:100%">Tạo lệnh nạp</button></div><div id="dr"></div></div></section>
+<section id="nap" hidden><h2>Nạp tiền</h2><div class="two"><div class="card"><p class="ds" id="nm" style="min-height:0;margin:0 0 12px"></p><input id="am" type="number" placeholder="Số tiền muốn nạp (từ 10.000đ)"><div class="chips" id="ch"></div><button class="btn" id="dp" style="width:100%">Nạp tiền</button></div><div id="dr"></div></div></section>
 <section id="acc" hidden><h2>Tài khoản</h2><div id="ac"></div></section>
 <section id="dlk" hidden><h2>Link tải</h2><div id="dlb"></div></section>
 <section id="help" hidden><h2>Hướng dẫn sử dụng</h2><div id="hv"></div><div class="card"><ol><li>Đăng ký hoặc đăng nhập tài khoản.</li><li>Vào Nạp tiền, quét mã QR hoặc chuyển khoản đúng nội dung hiển thị.</li><li>Tiền vào số dư sau khi hệ thống xác nhận.</li><li>Vào Cửa hàng, bấm Mua ngay. Hàng nằm trong Tài khoản, mục Đơn hàng.</li><li>Cần hỗ trợ thì bấm nút liên hệ ở góc dưới bên phải.</li></ol></div></section>
@@ -172,7 +172,7 @@ $('mn').onclick=openD;$('cx').onclick=closeD;$('dv').onclick=closeD;addEventList
 function theme(){const l=document.body.classList.toggle('light');localStorage.th=l?'l':'d';if(SM)SM.color.set(l?0x4f7cff:0xffffff)}$('th').onclick=theme;
 function contact(){const u=CF.support;if(!/^https?:\/\//.test(u||''))return toast('Admin chưa cài link hỗ trợ');window.open(u,'_blank','noopener')}$('ct').onclick=contact;
 function setCfg(c){CF=Object.assign({name:'shoptrungluon'},c||{});document.title=CF.name;document.querySelectorAll('.nmt').forEach(e=>e.textContent=CF.name);setMusic(CF.music||[]);renderMode()}
-function renderMode(){const e=$('nm');if(e)e.textContent=CF.mode=='auto'?'Nạp tự động: chuyển khoản xong, tiền vào số dư trong vài giây.':'Nạp duyệt tay: gửi yêu cầu, admin kiểm tra và cộng tiền cho bạn.'}
+function renderMode(){const e=$('nm');if(e)e.textContent=CF.mode=='auto'?'Nạp tự động: bấm số tiền, quét mã QR để chuyển, tiền vào số dư trong vài giây, không cần ai duyệt.':'Nạp duyệt tay: bấm số tiền, chuyển khoản rồi chờ admin duyệt.'}
 
 const MENU=[['shop','bag','Cửa hàng'],['rank','trophy','Top nạp'],['nap','wallet','Nạp tiền'],['acc','user','Tài khoản'],['ord','box','Đơn hàng đã mua'],['dlk','down','Link tải'],['help','help','Hướng dẫn sử dụng'],['support','chat','Liên hệ hỗ trợ'],['theme','sun','Giao diện sáng / tối']];
 function drawer(){$('dl').innerHTML=MENU.map(([k,i,t])=>`<button data-k="${k}" class="${k==cur?'on':''}">${ic(i)}${t}</button>`).join('');
@@ -196,10 +196,18 @@ async function buy(id){if(!ST.products.length)return toast('Đây là sản ph�
 function renderTop(){const t=ST.top;if(!t.length){$('tl').innerHTML='<div class="card">Chưa có ai nạp. Nạp đầu tiên để chiếm top 1!</div>';return}
 const M=['crown','medal','medal'];
 $('tl').innerHTML=`<div class="pod">${t.slice(0,3).map((u,i)=>`<div class="pd r${i+1}"><span class="md">${ic(M[i])}</span><span class="nm">${esc(u.name)}</span><span class="am">${f(u.total)}</span><small>Top ${i+1}</small></div>`).join('')}</div>`+t.slice(3).map((u,i)=>`<div class="tp r${i+4}"><b class="rk">${i+4}</b><span class="nm">${i==0?ic('zap')+' ':i==1?ic('star')+' ':''}${esc(u.name)}</span><span class="am">${f(u.total)}</span></div>`).join('')}
-$('ch').innerHTML=[50000,100000,200000,500000].map(v=>`<button class="btn g" onclick="$('am').value=${v}">${f(v)}</button>`).join('');
-$('dp').onclick=async()=>{if(!U)return auth(0);try{const d=await api('deposit',{amount:+$('am').value}),pay=d.qr||d.bank;$('dr').innerHTML=`<div class="card" style="text-align:center">${d.qr?`<img class="qr" src="${esc(d.qr)}" alt="QR chuyển khoản">`:''}<p>${pay?'Nội dung chuyển khoản':'Mã lệnh nạp của bạn'}</p><b class="code">${d.code}</b>${d.bank?`<pre>${esc(d.bank)}</pre>`:''}${pay?`<button class="btn g" onclick="navigator.clipboard.writeText('${d.code}');toast('Đã chép nội dung')">Chép nội dung</button>`:''}<p class="ds" style="margin-top:10px">${d.mode=='auto'?'Chuyển khoản xong, tiền tự động vào số dư trong vài giây. Nhớ ghi đúng nội dung.':'Admin sẽ kiểm tra và duyệt thủ công. Vui lòng chờ trong giây lát.'}</p></div>`}catch(e){toast(e)}};
+$('ch').innerHTML=[50000,100000,200000,500000,1000000].map(v=>`<button class="btn g" onclick="dep(${v})">${f(v)}</button>`).join('');
+let DT=0;
+async function dep(a){if(!U)return auth(0);a=+a;if(!(a>=10000))return toast('Nhập số tiền từ 10.000đ');
+  try{const d=await api('deposit',{amount:a}),pay=d.qr||d.bank;clearInterval(DT);$('am').value=a;
+    $('dr').innerHTML=`<div class="card" style="text-align:center"><b class="big">${f(a)}</b>${d.qr?`<img class="qr" src="${esc(d.qr)}" alt="QR chuyển khoản">`:''}<p>${pay?'Nội dung chuyển khoản':'Mã lệnh nạp của bạn'}</p><b class="code">${d.code}</b>${d.bank?`<pre>${esc(d.bank)}</pre>`:''}${pay?`<button class="btn g" onclick="navigator.clipboard.writeText('${d.code}');toast('Đã chép nội dung')">Chép nội dung</button>`:''}<p class="ds" id="dst" style="margin-top:10px"></p></div>`;
+    const st=(t,ok)=>{const e=$('dst');if(e){e.textContent=t;e.style.color=ok?'#17b982':''}};
+    st(d.mode=='auto'?'Đang chờ nhận tiền. Chuyển khoản xong, tiền tự vào số dư, không cần ai duyệt.':'Đã gửi yêu cầu, đang chờ admin duyệt.');
+    let n=0;DT=setInterval(async()=>{try{const r=await api('deposit/'+d.id);if(r.status=='ok'){clearInterval(DT);st('Nạp thành công '+f(r.amount)+'. Số dư đã được cộng.',1);me()}else if(r.status=='no'){clearInterval(DT);st('Lệnh nạp đã bị từ chối.')}else if(++n>300)clearInterval(DT)}catch{}},3000);
+  }catch(e){toast(e)}}
+$('dp').onclick=()=>dep($('am').value);
 async function accPage(){if(!U){$('ac').innerHTML='<button class="btn" onclick="auth(0)">Đăng nhập để xem tài khoản</button>';return}await me();
-const S={pending:'Chờ duyệt',ok:'Đã cộng',no:'Từ chối'};
+const S={pending:CF.mode=='auto'?'Chờ thanh toán':'Chờ duyệt',ok:'Đã cộng',no:'Từ chối'};
 $('ac').innerHTML=`<div class="card me"><div class="av">${esc(U.username[0].toUpperCase())}</div><div><h3>${esc(U.username)}</h3><div class="big">${f(U.balance)}</div><small>Tổng đã nạp ${f(U.total)}</small></div></div><div class="two"><div><h3>Đơn hàng</h3>${U.orders.map(o=>`<div class="card"><b>${esc(o.pname)}</b> · ${f(o.price)}<pre>${esc(o.data)}</pre></div>`).join('')||'<p>Bạn chưa mua gì.</p>'}</div><div><h3>Lịch sử nạp</h3>${U.deposits.map(d=>`<p style="margin:8px 0">NAP${d.id} · ${f(d.amount)} <span class="pill ${d.status}">${S[d.status]}</span></p>`).join('')||'<p>Chưa có lệnh nạp.</p>'}</div></div>`}
 function renderDl(){const d=CF.dl;$('dlb').innerHTML=d&&/^https?:\/\//.test(d.url||'')?`<div class="card dlc">${ic('down')}<h3>${esc(d.label||'Tải xuống')}</h3><a class="btn" href="${esc(d.url)}" target="_blank" rel="noopener">Tải xuống</a></div>`:'<div class="card">Admin chưa cập nhật link tải.</div>'}
 function vid(u){const y=/(?:youtu\.be\/|v=|embed\/|shorts\/)([\w-]{11})/.exec(u);return y?`<iframe src="https://www.youtube.com/embed/${y[1]}" allowfullscreen loading="lazy"></iframe>`:`<video src="${esc(u)}" controls playsinline preload="metadata"></video>`}
