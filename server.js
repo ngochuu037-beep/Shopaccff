@@ -80,8 +80,9 @@ app.post('/api/deposit',wrap(async(req,res)=>{
   const d=await one('INSERT INTO deposits(uid,amount,at) VALUES($1,$2,$3) RETURNING id',[u.id,a,now()]),code='NAP'+d.id,b=bank();
   if(mode()==='manual')notify(`🧾 ${code}\nUser: ${u.username}\nSố tiền: ${a}đ`,{reply_markup:{inline_keyboard:[[B('✅ Duyệt','ok:'+d.id,'success'),B('❌ Từ chối','no:'+d.id,'danger')]]}});
   const qr=CFG.qr?`/api/f/qr?v=${CFG.qr}`:b.id&&b.acc?`https://img.vietqr.io/image/${b.id}-${b.acc}-compact2.png?amount=${a}&addInfo=${code}&accountName=${encodeURIComponent(b.name)}`:null;
-  res.json({code,qr,bank:`${b.id} ${b.acc} ${b.name}`.trim(),mode:mode()});
+  res.json({id:d.id,code,qr,bank:`${b.id} ${b.acc} ${b.name}`.trim(),mode:mode()});
 }));
+app.get('/api/deposit/:id',wrap(async(req,res)=>{const u=await auth(req),d=await one('SELECT status,amount FROM deposits WHERE id=$1 AND uid=$2',[+req.params.id,u.id]);if(!d)bad('Không tìm thấy lệnh nạp',404);res.json(d)}));
 app.get('/api/f/:name',wrap(async(req,res)=>{
   const f=await one('SELECT mime,data FROM files WHERE name=$1',[req.params.name]);if(!f)return res.status(404).end();
   const b=f.data,n=b.length,m=/bytes=(\d*)-(\d*)/.exec(req.headers.range||'');
@@ -99,18 +100,18 @@ app.post('/api/bank-hook',wrap(async(req,res)=>{
     const amt=+(t.transferAmount??t.amount??0),txt=[t.code,t.content,t.description].filter(Boolean).join(' '),mm=/NAP[\s_-]*(\d+)/i.exec(txt);
     if(t.transferType&&t.transferType!=='in'){hlog('ℹ️ bỏ qua giao dịch tiền ra');continue}
     if(amt<=0){hlog('⚠️ số tiền = 0');continue}
-    if(!mm){hlog(`⚠️ nhận ${amt}đ nhưng nội dung không có mã NAP: "${txt.slice(0,60)}"`);notify(`⚠️ Nhận ${amt}đ nhưng nội dung chuyển khoản không có mã NAP: "${txt.slice(0,80)}". Nếu đúng khách thì cộng tay bằng /cong user|số tiền.`);continue}
-    const d=await one('SELECT id,amount,status FROM deposits WHERE id=$1',[+mm[1]]);
-    if(!d){hlog(`⚠️ nhận ${amt}đ, mã NAP${mm[1]} không tồn tại`);notify(`⚠️ Nhận ${amt}đ với mã NAP${mm[1]} nhưng không có lệnh nạp này.`);continue}
+    let d=mm&&await one('SELECT id,amount,status FROM deposits WHERE id=$1',[+mm[1]]),how='';
+    if(!d&&CFG.match_amount!=='off'){const c=await q(`SELECT id,amount,status FROM deposits WHERE status='pending' AND amount=$1 AND at>$2`,[amt,now()-30*60*1000]);if(c.rows.length===1){d=c.rows[0];how=' (ghép theo số tiền)'}}
+    if(!d){hlog(`⚠️ nhận ${amt}đ nhưng không khớp lệnh nạp nào: "${txt.slice(0,60)}"`);notify(`⚠️ Nhận ${amt}đ nhưng không khớp lệnh nạp nào (nội dung: "${txt.slice(0,80)}"). Nếu đúng khách thì cộng tay bằng /cong user|số tiền.`);continue}
     if(d.status!=='pending'){hlog(`ℹ️ NAP${d.id} đã xử lý trước đó`);continue}
-    if(amt<d.amount){hlog(`⚠️ NAP${d.id}: nhận ${amt}đ ít hơn lệnh ${d.amount}đ`);notify(`⚠️ NAP${d.id}: khách chuyển ${amt}đ, ít hơn lệnh ${d.amount}đ. Bạn duyệt tay trong /cho nếu đồng ý.`);continue}
-    const r=await settle(d.id,true);done++;hlog(`✅ NAP${d.id} +${d.amount}đ`);notify(`🏦 Tự động duyệt NAP${d.id} (nhận ${amt}đ): ${r}`);
+    await settle(d.id,true,amt);const u=await one('SELECT u.username FROM deposits d JOIN users u ON u.id=d.uid WHERE d.id=$1',[d.id]);
+    done++;hlog(`✅ NAP${d.id} +${amt}đ${how}`);notify(`🏦 Tự động nạp NAP${d.id}${how}: +${amt}đ cho ${u?u.username:'?'}`);
   }
   res.json({success:true,done});
 }));
 
-async function settle(id,ok){
-  const d=await one(`UPDATE deposits SET status=$2 WHERE id=$1 AND status='pending' RETURNING uid,amount`,[id,ok?'ok':'no']);
+async function settle(id,ok,amt){
+  const d=await one(`UPDATE deposits SET status=$2,amount=COALESCE($3::int,amount) WHERE id=$1 AND status='pending' RETURNING uid,amount`,[id,ok?'ok':'no',amt||null]);
   if(!d)return 'Đã xử lý trước đó';
   if(ok)await q('UPDATE users SET balance=balance+$2,total=total+$2 WHERE id=$1',[d.uid,d.amount]);
   return ok?`✅ Đã cộng ${d.amount}đ`:'❌ Đã từ chối';
@@ -124,7 +125,7 @@ const show=(chat,mid,text,kb)=>{const b={chat_id:chat,text:String(text).slice(0,
 async function homeData(){
   const r=await one(`SELECT (SELECT COUNT(*)::int FROM users) u,(SELECT COUNT(*)::int FROM orders) n,(SELECT COALESCE(SUM(price),0)::int FROM orders) o,(SELECT COALESCE(SUM(amount),0)::int FROM deposits WHERE status='ok') d,(SELECT COUNT(*)::int FROM deposits WHERE status='pending') c,(SELECT COUNT(*)::int FROM products) p`);
   const text=`<b>🛍 BOT QUẢN LÝ SHOP 24/7</b>\n<blockquote>╭─────────────────╮\n│ 🏷 <b>Shop:</b> ${h(CFG.name||'shoptrungluon')}\n│ 👑 <b>Admin:</b> <code>${1+ADM.size}</code> người\n├─────────────────\n│ 👥 <b>Thành viên:</b> <code>${nf(r.u)}</code>\n│ 📦 <b>Sản phẩm:</b> <code>${r.p}</code>\n│ 🛒 <b>Đơn đã bán:</b> <code>${nf(r.n)}</code>\n│ 💵 <b>Doanh thu:</b> <code>${nf(r.o)}đ</code>\n│ 💰 <b>Tổng nạp:</b> <code>${nf(r.d)}đ</code>\n╰─────────────────╯</blockquote>`;
-  const kb=[[B('📦 Sản phẩm','m:sp','success'),B(`💰 Nạp chờ (${r.c})`,'m:cho',r.c?'danger':'success')],[B('📊 Thống kê','m:tk','success'),B('🎵 Nhạc','m:nhac','success')],[B('⚙️ Cấu hình','m:cfg','success'),B('👥 Admin','m:adm','success')],[B('🏦 Chế độ nạp: '+(mode()==='auto'?'Tự động':'Duyệt chay'),'m:mode','primary')],[B('❓ Danh sách lệnh','m:help','primary'),B('🔄 Làm mới','m:home','primary')]];
+  const kb=[[B('📦 Sản phẩm','m:sp','success'),(mode()==='auto'?B('💰 Lịch sử nạp','m:cho','success'):B(`💰 Nạp chờ (${r.c})`,'m:cho',r.c?'danger':'success'))],[B('📊 Thống kê','m:tk','success'),B('🎵 Nhạc','m:nhac','success')],[B('⚙️ Cấu hình','m:cfg','success'),B('👥 Admin','m:adm','success')],[B('🏦 Chế độ nạp: '+(mode()==='auto'?'Tự động':'Duyệt chay'),'m:mode','primary')],[B('❓ Danh sách lệnh','m:help','primary'),B('🔄 Làm mới','m:home','primary')]];
   if(E.RAILWAY_PUBLIC_DOMAIN)kb.push([{text:'🌐 Mở website',url:'https://'+E.RAILWAY_PUBLIC_DOMAIN,style:'primary'}]);
   return {text,kb};
 }
@@ -151,6 +152,7 @@ const HELP=`<b>QUẢN LÝ SHOP</b>
 
 <b>Tiền</b>
 /chedo auto|tay — chế độ nạp: ngân hàng tự động hoặc duyệt chay
+/ghep bat|tat — tự ghép nạp theo số tiền khi nội dung thiếu mã NAP
 /bank mãNH|stk|tên chủ TK — thông tin ngân hàng
 /qr — gửi ảnh QR kèm chú thích <code>/qr</code> · /qr xoa
 /apikey key — API ngân hàng (SePay/Casso) để tự động duyệt nạp
@@ -170,7 +172,7 @@ async function saveFile(name,a){
   await q('INSERT INTO files(name,mime,data) VALUES($1,$2,$3) ON CONFLICT(name) DO UPDATE SET mime=$2,data=$3',[name,mime,buf]);return now();
 }
 async function listSp(){const r=await q(`SELECT p.id,p.name,p.price,p.active,p.img IS NOT NULL hi,(SELECT COUNT(*)::int FROM items i WHERE i.pid=p.id AND NOT i.sold) s FROM products p ORDER BY p.id`);return r.rows.map(p=>`#${p.id} ${p.name} · ${p.price}đ · SL ${p.s}${p.hi?' · có ảnh':''}${p.active?'':' · (ẩn)'}`).join('\n')||'Chưa có sản phẩm. Dùng /addsp tên|giá|mô tả'}
-async function listCho(chat){const r=await q(`SELECT d.id,d.amount,u.username FROM deposits d JOIN users u ON u.id=d.uid WHERE d.status='pending' ORDER BY d.id LIMIT 10`);if(!r.rows.length)return say(chat,'Không có lệnh nạp nào đang chờ');for(const d of r.rows)await say(chat,`🧾 NAP${d.id}\nUser: ${d.username}\nSố tiền: ${d.amount}đ`,{reply_markup:{inline_keyboard:[[B('✅ Duyệt','ok:'+d.id,'success'),B('❌ Từ chối','no:'+d.id,'danger')]]}})}
+async function listCho(chat){if(mode()==='auto')return panel(chat,null,'cho');const r=await q(`SELECT d.id,d.amount,u.username FROM deposits d JOIN users u ON u.id=d.uid WHERE d.status='pending' ORDER BY d.id LIMIT 10`);if(!r.rows.length)return say(chat,'Không có lệnh nạp nào đang chờ');for(const d of r.rows)await say(chat,`🧾 NAP${d.id}\nUser: ${d.username}\nSố tiền: ${d.amount}đ`,{reply_markup:{inline_keyboard:[[B('✅ Duyệt','ok:'+d.id,'success'),B('❌ Từ chối','no:'+d.id,'danger')]]}})}
 async function stats(){const r=await one(`SELECT (SELECT COUNT(*)::int FROM users) u,(SELECT COUNT(*)::int FROM orders) n,(SELECT COALESCE(SUM(price),0)::int FROM orders) o,(SELECT COALESCE(SUM(amount),0)::int FROM deposits WHERE status='ok') d,(SELECT COUNT(*)::int FROM deposits WHERE status='pending') c`);return `👥 ${r.u} thành viên\n🛒 ${r.n} đơn · doanh thu ${r.o}đ\n💰 Tổng nạp ${r.d}đ\n⏳ ${r.c} lệnh nạp đang chờ`}
 async function cfgText(){const b=bank(),n=(await one('SELECT COUNT(*)::int c FROM songs')).c;return `💳 Chế độ nạp: ${mode()==='auto'?'ngân hàng tự động':'duyệt chay'}\n🏷 Tên shop: ${CFG.name||'shoptrungluon'}\n💬 Hỗ trợ: ${CFG.support||'chưa có'}\n⬇️ Link tải: ${CFG.dl_url||'chưa có'}\n🎬 Video hướng dẫn: ${CFG.video||'chưa có'}\n🏦 Ngân hàng: ${b.id||'?'} ${b.acc||'?'} ${b.name}\n🔑 API ngân hàng: ${CFG.bank_key||E.BANK_KEY?'đã cài':'chưa cài'}\n🧾 QR riêng: ${CFG.qr?'có':'không (dùng VietQR tự tạo)'}\n🎵 Nhạc: ${n} bài\n👥 Admin phụ: ${ADM.size}`}
 async function panel(chat,mid,k){
@@ -186,6 +188,8 @@ async function panel(chat,mid,k){
     if(t==='pd')return show(chat,mid,`<b>🗑 Xoá SP #${p.id}: ${h(p.name)}?</b>\n<blockquote>Hàng chưa bán của sản phẩm này sẽ bị xoá. Không hoàn tác được.</blockquote>`,[[B('✅ Xoá thật','py:'+p.id,'danger'),B('↩️ Huỷ','p:'+p.id,'primary')]]);
     return show(chat,mid,`<b>📦 SP #${p.id}: ${h(p.name)}</b>\n<blockquote>╭─────────────────╮\n│ 💵 <b>Giá:</b> <code>${nf(p.price)}đ</code>\n│ 📦 <b>Số lượng:</b> <code>${p.s}</code>\n│ 🖼 <b>Ảnh:</b> ${p.img?'có':'chưa có'}\n│ 👁 <b>Trạng thái:</b> ${p.active?'đang bán':'đang ẩn'}\n│ 📝 ${h(p.descr||'chưa có mô tả')}\n╰─────────────────╯</blockquote>\n<b>Lệnh nhanh</b>\n<code>/gia ${p.id} 100000</code>\n<code>/nhap ${p.id}</code> rồi mỗi dòng 1 món\n<code>/sua ${p.id}|tên mới||mô tả</code>\nẢnh: gửi ảnh kèm chú thích <code>/anh ${p.id}</code>`,[[B(p.active?'🙈 Ẩn':'👁 Hiện','pt:'+p.id,'primary'),B('🗑 Xoá','pd:'+p.id,'danger')],[B('⬅️ Danh sách','m:sp','primary')]]);
   }
+  if(t==='cho'&&mode()==='auto'){const r=await q(`SELECT d.id,d.amount,d.status,u.username FROM deposits d JOIN users u ON u.id=d.uid ORDER BY d.id DESC LIMIT 15`),L={pending:'⏳ chờ thanh toán',ok:'✅ đã nạp',no:'❌ từ chối'};
+    return show(chat,mid,`<b>💰 LỊCH SỬ NẠP</b>\n<blockquote>🏦 Đang ở chế độ tự động: tiền vào là tự cộng, không cần duyệt.\n${r.rows.length?r.rows.map(d=>`NAP${d.id} · ${h(d.username)} · ${nf(d.amount)}đ · ${L[d.status]}`).join('\n'):'Chưa có lệnh nạp nào.'}</blockquote>\nMuốn duyệt tay: <code>/chedo tay</code>`,[home])}
   if(t==='cho'){
     const r=await q(`SELECT d.id,d.amount,u.username FROM deposits d JOIN users u ON u.id=d.uid WHERE d.status='pending' ORDER BY d.id LIMIT 20`);
     return show(chat,mid,`<b>💰 LỆNH NẠP CHỜ</b>\n<blockquote>${r.rows.length?'Bấm ✅ để duyệt, ❌ để từ chối.':'Không có lệnh nạp nào đang chờ.'}</blockquote>`,[...r.rows.map(d=>[B(`✅ NAP${d.id} · ${d.username} · ${nf(d.amount)}đ`,'ko:'+d.id,'success'),B('❌','kn:'+d.id,'danger')]),home]);
@@ -251,6 +255,7 @@ async function cmd(m){
       const r=await fetch(`http://127.0.0.1:${E.PORT||3000}/api/bank-hook`,{method:'POST',headers:{'content-type':'application/json',authorization:'Apikey '+key},body:JSON.stringify({transferType:'in',transferAmount:d.amount,content:'NAP'+d.id+' thu'})});
       out=`Giả lập SePay gọi về server: mã ${r.status}\nChế độ nạp hiện tại: ${mode()==='auto'?'tự động':'duyệt chay'}\n`+HOOKLOG.slice(0,2).join('\n');break}
     case '/hook':out=HOOKLOG.join('\n')||'Chưa có cuộc gọi nào từ SePay tới server (tính từ lần khởi động gần nhất).';break;
+    case '/ghep':{const v=a.toLowerCase();if(/^(tat|off|tắt)$/.test(v)){await setCfg('match_amount','off');out='✅ Đã tắt tự ghép theo số tiền'}else if(/^(bat|on|bật)$/.test(v)){await setCfg('match_amount','');out='✅ Đã bật tự ghép theo số tiền (khi nội dung thiếu mã NAP)'}else out='Dùng: /ghep bat hoặc /ghep tat. Hiện đang: '+(CFG.match_amount==='off'?'tắt':'bật');break}
     case '/chedo':{const v=a.toLowerCase().trim();
       if(/^(auto|tudong|tự động)$/.test(v)){await setCfg('deposit_mode','auto');out='✅ Đã chuyển sang nạp ngân hàng tự động'+(!((CFG.bank_key||E.BANK_KEY)&&bank().acc)?'\n⚠️ Chưa cài đủ /bank và /apikey nên chưa tự cộng được.':'');break}
       if(/^(tay|manual|chay|duyetchay|duyệt chay)$/.test(v)){await setCfg('deposit_mode','manual');out='✅ Đã chuyển sang duyệt chay (admin duyệt tay)';break}
@@ -268,6 +273,7 @@ async function handle(u){
   if(cq){
     if(!isAdmin(cq.from.id))return;
     const [a,x]=cq.data.split(':'),chat=cq.message.chat.id,mid=cq.message.message_id;let note='';
+    if((a==='ok'||a==='no'||a==='ko'||a==='kn')&&mode()==='auto'){await tg('answerCallbackQuery',{callback_query_id:cq.id,text:'Đang ở chế độ tự động, không cần duyệt. Muốn duyệt tay hãy gõ /chedo tay'});return}
     if(a==='ok'||a==='no'){const r=await settle(+x,a==='ok');await tg('answerCallbackQuery',{callback_query_id:cq.id,text:r});return tg('editMessageText',{chat_id:chat,message_id:mid,text:`NAP${x}: ${r}`})}
     if(a==='dm'){await setCfg('deposit_mode',x==='auto'?'auto':'manual');note=x==='auto'?'Đã chuyển sang nạp tự động':'Đã chuyển sang duyệt chay'}
     if(a==='ko'||a==='kn')note=await settle(+x,a==='ko');
